@@ -7,6 +7,7 @@
 //
 // Sources (Shopify product):
 //   artwork  -> product media, picked by lib/webstore-artwork.ts pickArtwork()
+//               (2 or 4 images per colour from custom.webstore_image_quantity)
 //   item #   -> custom.product_style_number metafield ("Product Style Number")
 //   category -> the product's Shopify category ("T-Shirts"), matched by name
 //               to a Printavo category
@@ -19,11 +20,14 @@ import {
     matchPrintavoCategory,
     mimeTypeFor,
     pickArtwork,
-    colorOptionIndex
+    colorOptionIndex,
+    ImagesPerColour,
+    parseImageQuantity
 } from "@/lib/webstore-artwork";
 
 export type ProductInfo = {
     images: string[];
+    imagesPerColour: ImagesPerColour;
     options: ProductOption[];
     variantColors: Record<string, string>;
     category: ShopifyCategory;
@@ -44,6 +48,7 @@ query WebstoreProduct($id: ID!) {
   product(id: $id) {
     category { name fullName }
     styleNumber: metafield(namespace: "custom", key: "product_style_number") { value }
+    imageQuantity: metafield(namespace: "custom", key: "webstore_image_quantity") { value }
     options { name values }
     images(first: 100) { nodes { url } }
     variants(first: 250) { nodes { legacyResourceId selectedOptions { name value } } }
@@ -75,6 +80,7 @@ export async function fetchProductInfo(productId: string | number): Promise<Prod
     }
     return {
         images: (p.images?.nodes || []).map((n: any) => n.url),
+        imagesPerColour: parseImageQuantity(p.imageQuantity?.value),
         options,
         variantColors,
         category: p.category || null,
@@ -119,7 +125,7 @@ export async function webstoreLineExtras(
         if (!info) return extras;
 
         const colour = (args.variantId != null && info.variantColors[String(args.variantId)]) || args.colorText || null;
-        extras.images = pickArtwork(info.images, info.options, colour).map(url => ({ file_url: url, mime_type: mimeTypeFor(url) }));
+        extras.images = pickArtwork(info.images, info.options, colour, info.imagesPerColour).map(url => ({ file_url: url, mime_type: mimeTypeFor(url) }));
         if (info.styleNumber) extras.style_number = info.styleNumber;
 
         if (info.category) {
@@ -133,7 +139,7 @@ export async function webstoreLineExtras(
             if (id != null) extras.category_id = id;
             else console.warn(`Webstore enrich: no Printavo category named like "${info.category.name}" (${info.category.fullName})`);
         }
-        console.log(`Webstore enrich: product ${key} colour ${colour || "-"} -> ${extras.images.length} artwork, item# ${extras.style_number || "-"}, category ${extras.category_id ?? "-"}`);
+        console.log(`Webstore enrich: product ${key} colour ${colour || "-"} -> ${extras.images.length} artwork (${info.imagesPerColour}/colour), item# ${extras.style_number || "-"}, category ${extras.category_id ?? "-"}`);
     } catch (err: any) {
         console.error("Webstore enrich failed (sending without extras):", err?.message || err);
     }

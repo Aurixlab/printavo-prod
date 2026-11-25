@@ -8,9 +8,11 @@ import {
     isWebstoreTemplate,
     parseWebstoreType,
     pickCollection,
+    printavoSizeField,
     routeOrder,
     WEBSTORE_SIZES
 } from "@/lib/webstore-routing";
+import { onDemandLineSizing } from "@/lib/webstore-sizing";
 import { applyExtras, newEnrichCache, webstoreLineExtras } from "@/lib/webstore-enrich";
 import { verifyShopifyHmac } from "@/lib/request-auth";
 import { onDemandDueDate, parseClosedDays } from "@/lib/webstore-due-date";
@@ -552,13 +554,38 @@ export async function POST(req: NextRequest) {
             ? await getPrintavoCategoryId(token)
             : null;
 
+        // On-demand webstore sizes the customer picked that Printavo has no
+        // field for; listed in the order notes so they are added by hand.
+        const unmappedSizes: string[] = [];
+
         order.line_items.forEach((item: any) => {
 
-            const variant = (item.variant_title || "").toUpperCase();
-            const parts = variant.split("/").map((p: string) => p.trim());
+            let color: string;
+            let sizeField: string | null;
 
-            const color = parts[0] || "Unknown";
-            const size = parts[1] || "";
+            if (isOnDemandWebstore) {
+                // Adult + youth sizes via the same mapping as the bulk batch;
+                // products with no Size option (caps, toques) go in as one size
+                // (lib/webstore-sizing).
+                const sizing = onDemandLineSizing(item, {
+                    sizes: WEBSTORE_SIZES,
+                    printavoSizeField,
+                    isCustomizationValue
+                });
+                color = sizing.color;
+                sizeField = sizing.field;
+                if (!sizeField) {
+                    unmappedSizes.push(`${item.title} / ${color}: ${sizing.size} x${item.quantity}`);
+                    console.warn(`On-demand: size "${sizing.size}" has no Printavo field (${item.title})`);
+                }
+            } else {
+                // Regular and Same Day orders: "Color / Size", as before
+                const variant = (item.variant_title || "").toUpperCase();
+                const parts = variant.split("/").map((p: string) => p.trim());
+                color = parts[0] || "Unknown";
+                sizeField = printavoSizeField(parts[1] || "");
+            }
+
             const qty = Number(item.quantity);
 
             // Personalized items get their own line with what to print on them
@@ -613,16 +640,10 @@ export async function POST(req: NextRequest) {
                 };
             }
 
-            if (size === "XS") groupedItems[groupKey].size_xs += qty;
-            else if (size === "S") groupedItems[groupKey].size_s += qty;
-            else if (size === "M") groupedItems[groupKey].size_m += qty;
-            else if (size === "L") groupedItems[groupKey].size_l += qty;
-            else if (size === "XL") groupedItems[groupKey].size_xl += qty;
-            else if (size === "2XL" || size === "XXL") groupedItems[groupKey].size_2xl += qty;
-            else if (size === "3XL") groupedItems[groupKey].size_3xl += qty;
-            else if (size === "4XL") groupedItems[groupKey].size_4xl += qty;
-            else if (size === "5XL") groupedItems[groupKey].size_5xl += qty;
-            else if (size === "6XL") groupedItems[groupKey].size_6xl += qty;
+            // Youth and one-size fields are only added when used (same as the bulk batch)
+            if (sizeField) {
+                groupedItems[groupKey][sizeField] = (groupedItems[groupKey][sizeField] || 0) + qty;
+            }
 
         });
 
@@ -667,7 +688,10 @@ export async function POST(req: NextRequest) {
             formatted_customer_due_date: formattedDueDate,
 
             notes: isOnDemandWebstore
-                ? `Webstore: ${storeName || "Unnamed webstore"} - Shopify Order #${order.order_number}`
+                ? `Webstore: ${storeName || "Unnamed webstore"} - Shopify Order #${order.order_number}` +
+                    (unmappedSizes.length
+                        ? `\n\nSIZES PRINTAVO HAS NO FIELD FOR (add by hand): ${unmappedSizes.join("; ")}`
+                        : "")
                 : `Budget Promotion Shopify Order #${order.order_number}`,
             ...(isSameDayOrder ? { order_nickname: SAME_DAY_NICKNAME } : {}),
             order_addresses_attributes: [
