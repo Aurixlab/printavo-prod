@@ -23,6 +23,7 @@ import {
     isCustomizationValue,
     lineCustomization
 } from "@/lib/webstore-customization";
+import { designKey } from "@/lib/design-key";
 
 // ----------------------------------
 // SUPABASE
@@ -592,9 +593,12 @@ export async function POST(req: NextRequest) {
             // (lib/webstore-customization); plain items group exactly as before.
             const customization = lineCustomization(item);
             const customKey = customizationKey(customization);
-            const groupKey = customKey
-                ? `${item.product_id}-${color}-${customKey}`
-                : `${item.product_id}-${color}`;
+            // Different artwork must not share a line, or only the first
+            // item's files reach Printavo (lib/design-key)
+            const design = designKey(item);
+            const groupKey = [item.product_id, color, customKey, design]
+                .filter(Boolean)
+                .join("-");
 
             if (!groupedItems[groupKey]) {
 
